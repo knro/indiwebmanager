@@ -1,4 +1,5 @@
 import errno
+import json
 import logging
 import os
 import sqlite3
@@ -75,6 +76,11 @@ class Database(object):
                 c.execute('SELECT scripts FROM profile LIMIT 1')
             except sqlite3.Error:
                 c.execute('ALTER TABLE profile ADD COLUMN scripts TEXT DEFAULT NULL')
+            # Add driver_source column to profile
+            try:
+                c.execute('SELECT driver_source FROM profile LIMIT 1')
+            except sqlite3.Error:
+                c.execute('ALTER TABLE profile ADD COLUMN driver_source TEXT DEFAULT NULL')
         except sqlite3.Error:
             pass
 
@@ -122,7 +128,8 @@ class Database(object):
                   'name TEXT UNIQUE, port INTEGER DEFAULT 7624, '
                   'autostart INTEGER DEFAULT 0, '
                   'autoconnect INTEGER DEFAULT 0, '
-                  'scripts TEXT DEFAULT NULL)')
+                  'scripts TEXT DEFAULT NULL, '
+                  'driver_source TEXT DEFAULT NULL)')
         c.execute('UPDATE Version SET version=?', (__version__,))
 
         self.__conn.commit()
@@ -257,7 +264,7 @@ class Database(object):
                                      (name,))
         return cursor.fetchone()
 
-    def update_profile(self, name, port, autostart=False, autoconnect=False, scripts=""):
+    def update_profile(self, name, port, autostart=False, autoconnect=False, scripts="", driver_source=None):
         """
         Updates the information for a specific profile.
 
@@ -266,11 +273,17 @@ class Database(object):
             port (int): The port number for the profile.
             autostart (bool, optional): Whether the profile should autostart. Defaults to False.
             autoconnect (bool, optional): Whether the profile should autoconnect. Defaults to False.
-            scripts (str, optional): Scripts associated with the profile. Defaults to "".
+            scripts (str or list, optional): Scripts associated with the profile, as JSON text or as
+                the decoded list. Defaults to "".
+            driver_source (str, optional): The driver source of the profile. None keeps the stored value.
 
         Handles:
             sqlite3.Error: If there are issues with database operations during the update.
         """
+
+        # Scripts are stored as JSON text. KStars sends them as a JSON array.
+        if scripts is not None and not isinstance(scripts, str):
+            scripts = json.dumps(scripts)
 
         c = self.__conn.cursor()
         if autostart:
@@ -278,6 +291,8 @@ class Database(object):
             c.execute('UPDATE profile SET autostart=0')
         c.execute('UPDATE profile SET port=?, autostart=?, autoconnect=?, scripts=? WHERE name=?',
                   (port, autostart, autoconnect, scripts, name))
+        if driver_source is not None:
+            c.execute('UPDATE profile SET driver_source=? WHERE name=?', (driver_source, name))
         self.__conn.commit()
         c.close()
 

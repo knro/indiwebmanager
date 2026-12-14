@@ -131,20 +131,11 @@ def test_driver_collection_by_binary_not_found(xmldir):
     assert collection.by_binary("/usr/bin/nonexistent") is None
 
 
-def test_driver_collection_by_label_partial_match(xmldir):
-    """by_label finds driver via partial match when label starts with driver label."""
+def test_driver_collection_by_label_is_exact(xmldir):
+    """by_label only finds exact labels: a longer label must not match a shorter driver label."""
     collection = DriverCollection(xmldir)
-    # "CCD Simulator" is in collection. Search for longer string that starts with it.
-    driver = collection.by_label("CCD Simulator")
-    assert driver is not None
-    # Partial match: label "CCD Simulator" matches search "CCD Simulator" (exact).
-    # For true partial: search "CCD Simulator Pro" - no such driver exists.
-    # Add custom driver "CCD Simulator Pro", then search "CCD Simulator Pro" = exact.
-    # For partial we need: driver "CCD Simulator", search "CCD Simulator - Extended"
-    # "CCD Simulator - Extended".startswith("CCD Simulator") is True.
-    driver = collection.by_label("CCD Simulator - Extended")
-    assert driver is not None
-    assert driver.label == "CCD Simulator"
+    assert collection.by_label("CCD Simulator") is not None
+    assert collection.by_label("CCD Simulator - Extended") is None
 
 
 def test_driver_collection_apply_rules(xmldir):
@@ -167,3 +158,14 @@ def test_driver_collection_apply_rules_empty(xmldir):
     driver = collection.by_label("CCD Simulator")
     assert driver is not None
     assert driver.rule is None
+
+
+def test_driver_collection_apply_rules_clears_previous_rules(xmldir):
+    """apply_rules removes the rules applied before, so they do not leak into another profile."""
+    collection = DriverCollection(xmldir)
+    collection.apply_rules([{"Driver": "CCD Simulator", "PreDelay": 2}])
+    collection.apply_rules([{"Driver": "Telescope Simulator", "PreDelay": 1}])
+    assert collection.by_label("CCD Simulator").rule is None
+    assert collection.by_label("Telescope Simulator").rule == {"Driver": "Telescope Simulator", "PreDelay": 1}
+    collection.apply_rules(None)
+    assert collection.by_label("Telescope Simulator").rule is None

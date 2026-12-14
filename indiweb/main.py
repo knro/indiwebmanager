@@ -4,6 +4,7 @@ import argparse
 import logging
 import os
 import socket
+import threading
 
 import uvicorn
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,7 +14,8 @@ from fastapi.templating import Jinja2Templates
 from . import __version__
 from .database import Database
 from .device import Device
-from .driver import INDI_DATA_DIR, DriverCollection
+from .driver import INDI_DATA_DIR, DriverCollection, DriverCollectionManager
+from .flatpak import STARTUP_WAIT_SECONDS, Flatpak
 from .indi_server import INDI_CONFIG_DIR, INDI_FIFO, INDI_PORT, IndiServer
 from .routes import router, start_profile
 from .state import AppState, IndiWebApp
@@ -55,6 +57,11 @@ def _build_parser():
                         help='HTTP server [standalone|apache] (default: standalone')
     parser.add_argument('--sudo', '-S', action='store_true',
                         help='Run poweroff/reboot commands with sudo')
+    parser.add_argument('--flatpak-user', default=None,
+                        help='When running as root, the user that owns the KStars flatpak whose '
+                        'drivers can be used (default: the only user with one)')
+    parser.add_argument('--no-flatpak', action='store_true',
+                        help='Only use the system INDI drivers, never the KStars flatpak drivers')
     return parser
 
 
@@ -96,8 +103,10 @@ def create_app(argv=None):
                             level=logging_level)
     logging.debug("command line arguments: " + str(vars(args)))
 
+    flatpak = None if args.no_flatpak else Flatpak(args.flatpak_user)
     collection = DriverCollection(args.xmldir)
-    indi_server = IndiServer(args.fifo, args.conf)
+    drivers = DriverCollectionManager(collection, flatpak)
+    indi_server = IndiServer(args.fifo, args.conf, flatpak)
     indi_device = Device()
     db_path = os.path.join(args.conf, 'profiles.db')
     db = Database(db_path)
@@ -115,6 +124,8 @@ def create_app(argv=None):
         hostname=socket.gethostname(),
         saved_profile=None,
         active_profile="",
+        drivers=drivers,
+        flatpak=flatpak,
     )
 
     app.add_middleware(
@@ -139,11 +150,26 @@ def main():
     args = parse_args()
     app = create_app(args)
 
-    for profile in app.state.db.get_profiles():
-        if profile['autostart']:
-            start_profile(app.state, profile['name'])
-            app.state.active_profile = profile['name']
-            break
+    # Read the flatpak drivers in the background, so that they are ready when needed
+    app.state.drivers.preload()
+
+    # Start the autostart profile in the background: at boot its flatpak drivers
+    # may take a while to become readable, and the web server must not wait for them.
+    def autostart():
+        for profile in app.state.db.get_profiles():
+            if profile['autostart']:
+                if app.state.active_profile:
+                    logging.info(f"Not autostarting '{profile['name']}': '{app.state.active_profile}' is already active")
+                    break
+                app.state.active_profile = profile['name']
+                try:
+                    start_profile(app.state, profile['name'], collection_wait=STARTUP_WAIT_SECONDS)
+                except Exception as e:
+                    logging.error(f"Failed to autostart profile '{profile['name']}': {e}")
+                    app.state.active_profile = ""
+                break
+
+    threading.Thread(target=autostart, daemon=True, name="profile-autostart").start()
 
     uvicorn.run(app, host=args.host, port=args.port)
     logging.info("Exiting")

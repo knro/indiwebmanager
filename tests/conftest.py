@@ -47,6 +47,7 @@ def test_app(tmp_conf, xmldir):
         xmldir,
         "--indi-port",
         "17624",  # Avoid conflict with default 7624
+        "--no-flatpak",  # Keep tests independent of the KStars flatpaks installed on the machine
     ]
     return create_app(argv)
 

@@ -123,6 +123,42 @@ startup of INDI server for a particular profile when the device boots up or
 when invoked manually via the **systemctl** command, check the **Auto Start**
 checkbox.
 
+# Driver Sources (KStars Flatpak)
+
+Besides the INDI drivers installed on the system, INDI Web Manager can run the
+drivers that come with the KStars flatpak (`org.kde.kstars`, stable and master
+branches). When a KStars flatpak is installed, a **Driver Source** selector
+appears next to the port:
+
+- The profile's driver source is where its INDI server runs from.
+- The driver list shows the drivers of every installed source. Drivers that
+  only another source has are tagged with it, e.g. `ZWO CCD [flatpak-stable]`.
+  They run from that source.
+- Drivers from other sources run on extra INDI servers (ports 20001 for system,
+  20002 for flatpak stable, 20003 for flatpak master), which are chained to the
+  profile's INDI server. Clients only connect to the profile's port.
+- `Joystick` and `LibCamera` always run from the system drivers. To add others,
+  list their labels, one per line, in `~/.indi/system_only_drivers.conf`.
+
+If the profile's source is no longer installed, the profile runs from the system
+drivers. Use `--no-flatpak` to only ever use the system drivers.
+
+When KStars syncs a profile, it can set the driver source of a profile that has
+none, but it does not change one chosen in the web page. KStars is only shown
+plain driver labels, without the tagged drivers that the profile's source does
+not have; its syncs keep those drivers. API clients that want to replace a
+profile's driver list as sent, like the web page does, add the header
+`X-Indiweb-Source: webui`.
+
+## Running as root
+
+Flatpak only sees the per-user installs of the user that runs it. When INDI Web
+Manager runs as root, it runs the KStars flatpak as the user given with
+`--flatpak-user`, or, without that option, as the only user that has the KStars
+flatpak installed. The flatpak drivers then keep their settings in that user's
+`~/.indi`, while the system drivers keep theirs in root's. Running INDI Web
+Manager as a regular user, as the provided service file does, avoids this.
+
 ## API Documentation
 
 INDI Web Manager now uses FastAPI, which automatically generates interactive API documentation.

@@ -19,9 +19,12 @@ class Device:
         self.port = 7624
 
     @staticmethod
-    def get_devices():
+    def get_devices(port=None):
         """
         Gets a list of connected INDI devices.
+
+        Args:
+            port (int, optional): The port of the INDI server. Defaults to indi_getprop's default.
 
         Returns:
             list: A list of dictionaries, where each dictionary represents a device
@@ -31,6 +34,8 @@ class Device:
             Exception: If there is an error executing the indi_getprop command.
         """
         cmd = ['indi_getprop', '*.CONNECTION.CONNECT']
+        if port:
+            cmd[1:1] = ['-p', str(port)]
         try:
             output = check_output(cmd).decode('utf_8')
             lines = re.split(r'[\n=]', output)

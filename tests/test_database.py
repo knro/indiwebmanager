@@ -1,6 +1,8 @@
 """Layer 1: Database unit tests. Uses real SQLite, no mocking."""
 
+import json
 import os
+import sqlite3
 
 import pytest
 
@@ -148,3 +150,41 @@ def test_database_init_with_existing_directory(tmp_path):
     db_path = os.path.join(db_dir, "profiles.db")
     db = Database(db_path)
     assert db.get_profiles() is not None
+
+
+def test_database_update_profile_stores_script_list_as_json(db):
+    """Scripts sent as a list (as KStars does) are stored as JSON text."""
+    db.add_profile("Scripts")
+    rules = [{"Driver": "CCD Simulator", "PreDelay": 2}]
+    db.update_profile("Scripts", 7624, scripts=rules)
+    assert json.loads(db.get_profile("Scripts")["scripts"]) == rules
+
+
+def test_database_driver_source(db):
+    """driver_source is NULL for new profiles, set when given, kept when None."""
+    db.add_profile("Source")
+    assert db.get_profile("Source")["driver_source"] is None
+    db.update_profile("Source", 7624, driver_source="flatpak-stable")
+    db.update_profile("Source", 7625)
+    profile = db.get_profile("Source")
+    assert profile["driver_source"] == "flatpak-stable"
+    assert profile["port"] == 7625
+
+
+def test_database_migrates_profile_without_driver_source(tmp_path):
+    """An existing database without the driver_source column gets it."""
+    path = str(tmp_path / "old.db")
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE Version (version TEXT)")
+    conn.execute("INSERT INTO Version (version) VALUES ('1.1.0')")
+    conn.execute("CREATE TABLE profile (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, "
+                 "port INTEGER DEFAULT 7624, autostart INTEGER DEFAULT 0, autoconnect INTEGER DEFAULT 0, "
+                 "scripts TEXT DEFAULT NULL)")
+    conn.execute("INSERT INTO profile (name) VALUES ('Old')")
+    conn.commit()
+    conn.close()
+
+    db = Database(path)
+    assert db.get_profile("Old")["driver_source"] is None
+    db.update_profile("Old", 7624, driver_source="flatpak-master")
+    assert db.get_profile("Old")["driver_source"] == "flatpak-master"

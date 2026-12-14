@@ -92,6 +92,10 @@
                 <label for="serverPort" class="control-label">Port:</label>
                 <input id="profile_port" onChange="saveProfileInfo()" class="form-control" type="text" value="7624">
             </div>
+            <div class="form-group" id="driver_source_group" style="display:none">
+                <label for="driver_source" class="control-label">Driver Source:</label>
+                <select id="driver_source" class="form-control" title="Where the profile's drivers run from. Drivers that only another source has run from that source."></select>
+            </div>
         </div>
 
    </div>

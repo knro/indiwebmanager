@@ -1,9 +1,19 @@
+// Requests from the web UI carry this header: the server then takes the profile
+// settings and driver list as sent, instead of merging them as it does for KStars.
+var WEBUI_HEADERS = { "X-Indiweb-Source": "webui" };
+
+// A driver label may carry the source it runs from, e.g. "ZWO CCD [flatpak-stable]"
+var SOURCE_TAG_RE = /^(.+?)\s+\[(system|flatpak-stable|flatpak-master)\]$/;
+
+// Driver source of the current profile
+var driverSource = "system";
+
 // Startup function
 $(function ()
 {
     $('[data-toggle="tooltip"]').tooltip();
 
-    loadCurrentProfileDrivers();
+    loadDriverSources(loadCurrentProfileDrivers);
     getStatus();
 
     $("#drivers_list").change(function ()
@@ -17,7 +27,17 @@ $(function ()
         var name = $("#profiles option:selected").text();
         saveProfileDrivers(name, true);
     });
+
+    $("#driver_source").change(onDriverSourceChange);
 });
+
+function parseLabel(label, defaultSource)
+{
+    var match = SOURCE_TAG_RE.exec(label);
+    if (match)
+        return { base: match[1], source: match[2] };
+    return { base: label, source: defaultSource };
+}
 
 function saveProfile()
 {
@@ -36,7 +56,10 @@ function saveProfile()
         success: function ()
         {
             //console.log("add new a profile " + name);
-            saveProfileDrivers(name);
+            saveProfileInfo(function ()
+            {
+                saveProfileDrivers(name);
+            });
         },
         error: function ()
         {
@@ -45,7 +68,7 @@ function saveProfile()
     });
 }
 
-function saveProfileInfo()
+function saveProfileInfo(callback)
 {
     var options = profiles.options;
     var name = options[options.selectedIndex].value;
@@ -54,8 +77,6 @@ function saveProfileInfo()
     console.log(port);
     var autostart = ($('#profile_auto_start').is(':checked')) ? 1 : 0;
     var autoconnect = ($('#profile_auto_connect').is(':checked')) ? 1 : 0;
-    //console.log(autostart);
-    //var url     =  "api/profiles/" + name + "/" + port + "/" + autostart;
     var url = "api/profiles/" + name;
 
     var profileInfo = {
@@ -63,23 +84,26 @@ function saveProfileInfo()
         "autostart": autostart,
         "autoconnect": autoconnect,
     };
+    // Only choose a driver source when there is a choice: a profile without one
+    // can still get it from KStars.
+    if ($("#driver_source_group").is(":visible"))
+        profileInfo["driver_source"] = $("#driver_source").val() || driverSource;
     profileInfo = JSON.stringify(profileInfo);
     console.log("Profile info " + profileInfo);
-
-    console.log(url);
 
     $.ajax({
         type: 'PUT',
         url: encodeURI(url),
         data: profileInfo,
+        headers: WEBUI_HEADERS,
         contentType: "application/json; charset=utf-8",
         success: function ()
         {
-            console.log("Profile " + name + " info is updated");
+            if (typeof (callback) === 'function') callback();
         },
         error: function ()
         {
-            alert('error update profile info failed');
+            alert('error failed to save profile settings');
         }
     });
 }
@@ -95,7 +119,7 @@ function saveProfileDrivers(profile, silent)
     $("#drivers_list :selected").each(function (i, sel)
     {
         drivers.push({
-            "label": $(sel).text()
+            "label": $(sel).val()
         });
     });
 
@@ -113,16 +137,14 @@ function saveProfileDrivers(profile, silent)
 
     drivers = JSON.stringify(drivers);
 
-    //console.log("my json string is " + drivers);
-
     $.ajax({
         type: 'POST',
         url: encodeURI(url),
         data: drivers,
+        headers: WEBUI_HEADERS,
         contentType: "application/json; charset=utf-8",
         success: function ()
         {
-            //console.log("Drivers added successfully to profile");
             if (silent === false)
                 $("#notify_message").html('<br/><div class="alert alert-success"><a href="#" class="close" data-dismiss="alert" aria-label="close">&times;</a>Profile ' + profile + ' saved.</div>');
         },
@@ -133,27 +155,124 @@ function saveProfileDrivers(profile, silent)
     });
 }
 
+// Fill the driver source selector; it is only shown when there is a choice
+function loadDriverSources(callback)
+{
+    $.getJSON("api/server/driver-sources", function (sources)
+    {
+        var select = $("#driver_source");
+        select.empty();
+        $.each(sources, function (i, source)
+        {
+            select.append($("<option>").val(source.id).text(source.name));
+        });
+        $("#driver_source_group").toggle(sources.length > 1);
+    }).always(function ()
+    {
+        if (typeof (callback) === 'function') callback();
+    });
+}
+
+function setDriverSourceSelector(source)
+{
+    var select = $("#driver_source");
+    if (select.find("option").filter(function () { return $(this).val() === source; }).length === 0)
+    {
+        // The profile's source is not installed: the server runs it from the system drivers
+        select.append($("<option>").val(source).text(source + " (not installed)"));
+        $("#driver_source_group").show();
+    }
+    select.val(source);
+}
+
+// Fill the driver list with the drivers of every source. Drivers that only
+// another source has carry a [source] tag in their label.
+function loadDrivers(source, callback)
+{
+    $.getJSON("api/drivers?merged=true&source=" + encodeURIComponent(source), function (drivers)
+    {
+        var families = {};
+        $.each(drivers, function (i, driver)
+        {
+            if (!families[driver.family])
+                families[driver.family] = [];
+            families[driver.family].push(driver);
+        });
+
+        var list = $("#drivers_list");
+        list.empty();
+        $.each(Object.keys(families).sort(), function (i, family)
+        {
+            var group = $("<optgroup>").attr("label", family);
+            $.each(families[family], function (j, driver)
+            {
+                group.append($("<option>")
+                    .val(driver.label)
+                    .text(driver.label)
+                    .attr("data-tokens", driver.label)
+                    .attr("data-base", parseLabel(driver.label, source).base)
+                    .attr("data-source", driver.driver_source || source));
+            });
+            list.append(group);
+        });
+        list.selectpicker('refresh');
+    }).always(function ()
+    {
+        if (typeof (callback) === 'function') callback();
+    });
+}
+
+// Select a driver. A driver tagged with a source (keepSource) is selected from
+// that source, even if the main source has it too: the list then gets an entry
+// for it. Other drivers are selected from the main source when it has them.
+function selectDriver(base, source, keepSource)
+{
+    var options = $("#drivers_list option").filter(function ()
+    {
+        return $(this).attr("data-base") === base;
+    });
+    var wanted = keepSource ? source : driverSource;
+    var exact = options.filter(function ()
+    {
+        return $(this).attr("data-source") === wanted;
+    });
+    if (exact.length === 0 && keepSource && options.length)
+    {
+        var label = base + " [" + source + "]";
+        exact = $("<option>").val(label).text(label)
+            .attr("data-tokens", label).attr("data-base", base).attr("data-source", source);
+        options.first().after(exact);
+    }
+    (exact.length ? exact : options).first().prop('selected', true);
+}
+
 function loadCurrentProfileDrivers()
 {
     clearDriverSelection();
 
     var name = $("#profiles option:selected").text();
-    var url = "api/profiles/" + name + "/labels";
 
-    $.getJSON(url, function (drivers)
+    loadProfileData(function (info)
     {
-        $.each(drivers, function (i, driver)
-        {
-            var label = driver.label;
-            //console.log("Driver label is " + label);
-            var selector = "#drivers_list [value='" + label + "']";
-            $(selector).prop('selected', true);
-        });
+        driverSource = info.driver_source || "system";
+        setDriverSourceSelector(driverSource);
 
-        $("#drivers_list").selectpicker('refresh');
+        loadDrivers(driverSource, function ()
+        {
+            $.getJSON(encodeURI("api/profiles/" + name + "/labels") + "?raw=true", function (drivers)
+            {
+                $.each(drivers, function (i, driver)
+                {
+                    var label = parseLabel(driver.label, driverSource);
+                    selectDriver(label.base, label.source, label.source !== driverSource);
+                });
+
+                $("#drivers_list").selectpicker('refresh');
+            });
+        });
     });
 
-    url = encodeURI("api/profiles/" + name + "/remote");
+    var url = encodeURI("api/profiles/" + name + "/remote");
 
     $.getJSON(url, function (data)
     {
@@ -166,12 +285,9 @@ function loadCurrentProfileDrivers()
             $("#remote_drivers").val("");
         }
     });
-
-    loadProfileData();
-
 }
 
-function loadProfileData()
+function loadProfileData(callback)
 {
     var name = $("#profiles option:selected").text();
     var url = encodeURI("api/profiles/" + name);
@@ -190,6 +306,42 @@ function loadProfileData()
 
         $("#profile_port").val(info.port);
 
+        if (typeof (callback) === 'function') callback(info);
+    }).fail(function ()
+    {
+        // A new profile that is not saved yet
+        if (typeof (callback) === 'function') callback({});
+    });
+}
+
+// Switching the driver source keeps the selected drivers: each one is selected
+// again from the same source, or from the new source if that is the only one
+// that has it.
+function onDriverSourceChange()
+{
+    var name = $("#profiles option:selected").text();
+    var selected = [];
+    $("#drivers_list :selected").each(function ()
+    {
+        selected.push({
+            base: $(this).attr("data-base"),
+            source: $(this).attr("data-source"),
+            tagged: SOURCE_TAG_RE.test($(this).val())
+        });
+    });
+
+    driverSource = $("#driver_source").val();
+    saveProfileInfo(function ()
+    {
+        loadDrivers(driverSource, function ()
+        {
+            $.each(selected, function (i, driver)
+            {
+                selectDriver(driver.base, driver.source, driver.tagged);
+            });
+            $("#drivers_list").selectpicker('refresh');
+            saveProfileDrivers(name, true);
+        });
     });
 }
 
@@ -318,7 +470,9 @@ function getActiveDrivers()
                 "onCLick=\"restartDriver('" + field.label + "')\" data-toggle=\"tooltip\" " +
                 "title=\"Restart Driver\">" +
                 "<span class=\"glyphicon glyphicon-repeat\" aria-hidden=\"true\"></span></button> " +
-                field.label + "</li>";
+                field.label +
+                (field.driver_source && $("#driver_source_group").is(":visible") ? " <small>(" + field.driver_source + ")</small>" : "") +
+                "</li>";
             counter++;
         });
 
