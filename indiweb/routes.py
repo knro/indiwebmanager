@@ -28,7 +28,7 @@ from .driver import (
     parse_label,
 )
 from .flatpak import FLATPAK_BRANCHES, LAZY_WAIT_SECONDS, branch_for_source, source_for_branch
-from .indi_server import IndiServer
+from .indi_server import IndiServer, is_remote_driver_spec
 from .state import AppState
 
 router = APIRouter()
@@ -593,10 +593,18 @@ async def start_driver(label: str, state: AppState = Depends(get_state)):
     return {"message": f"Driver {label} started"}
 
 
+def _check_remote_driver_spec(label: str):
+    """Rejects a remote driver that is not [device]@host[:port] or that indiserver could misread."""
+    if not is_remote_driver_spec(label):
+        raise HTTPException(status_code=400,
+                            detail="A remote driver must be [device]@host[:port], without quotes or control characters")
+
+
 @router.post('/api/drivers/start_remote/{label}', tags=["Drivers"])
 async def start_remote_driver(label: str,
                               indi_server: IndiServer = Depends(get_indi_server)):
-    """Starts a remote INDI driver."""
+    """Starts a remote INDI driver given as [device]@host[:port]."""
+    _check_remote_driver_spec(label)
     driver = DeviceDriver(label, label, "1.0", label, "Remote", driver_source=indi_server.get_driver_source())
     await asyncio.to_thread(indi_server.start_driver, driver)
     logging.info('Driver "%s" started.' % label)
@@ -617,7 +625,8 @@ async def stop_driver(label: str, state: AppState = Depends(get_state)):
 @router.post('/api/drivers/stop_remote/{label}', tags=["Drivers"])
 async def stop_remote_driver(label: str,
                              indi_server: IndiServer = Depends(get_indi_server)):
-    """Stops a remote INDI driver."""
+    """Stops a remote INDI driver given as [device]@host[:port]."""
+    _check_remote_driver_spec(label)
     driver = DeviceDriver(label, label, "1.0", label, "Remote", driver_source=indi_server.get_driver_source())
     await asyncio.to_thread(indi_server.stop_driver, driver)
     logging.info('Driver "%s" stopped.' % label)

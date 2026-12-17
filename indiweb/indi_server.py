@@ -4,6 +4,7 @@ import logging
 import os
 import platform
 import queue
+import re
 import shlex
 import socket
 import threading
@@ -35,6 +36,41 @@ SECONDARY_PORTS = {
 SECONDARY_START_TIMEOUT = 30
 # How long to wait for indiserver to open its FIFO before giving up on a command
 FIFO_WRITE_TIMEOUT = 30
+
+# Characters that must never reach an indiserver FIFO command: control characters,
+# such as a newline, would start a second command, and a double quote would end a
+# quoted argument and let the rest of the value add options of its own.
+_FIFO_UNSAFE = re.compile(r'[\x00-\x1f\x7f"]')
+
+
+def is_remote_driver_spec(spec) -> bool:
+    """
+    Whether *spec* is a remote driver, [device]@host[:port], that is safe to send to indiserver.
+
+    A value without '@' is not a remote driver: indiserver would run it as a local executable.
+    """
+    return isinstance(spec, str) and '@' in spec and not _FIFO_UNSAFE.search(spec)
+
+
+def _fifo_unsafe_field(driver, label):
+    """
+    The name of the first driver field that cannot be put in a FIFO command, or None.
+
+    Args:
+        driver (DeviceDriver): The driver.
+        label (str): The device label that will be sent with -n.
+    """
+    binary = driver.binary
+    if '@' in binary:
+        return None if is_remote_driver_spec(binary) else 'binary'
+    # A local driver is an executable name: indiserver reads it up to the first space
+    if _FIFO_UNSAFE.search(binary) or not binary.strip() or any(c.isspace() for c in binary):
+        return 'binary'
+    if label is not None and _FIFO_UNSAFE.search(str(label)):
+        return 'label'
+    if driver.skeleton and _FIFO_UNSAFE.search(str(driver.skeleton)):
+        return 'skeleton'
+    return None
 
 
 class _Secondary:
@@ -318,6 +354,12 @@ class IndiServer(object):
             logging.error("Driver is missing binary field. Is it installed? Please reinstall the driver!")
             return
 
+        unsafe = _fifo_unsafe_field(driver, driver.label)
+        if unsafe:
+            logging.error("Driver %r was not started: its %s has characters that indiserver cannot take",
+                          driver.label, unsafe)
+            return
+
         if driver.skeleton:
             cmd += ' -s "%s"' % driver.skeleton
 
@@ -380,6 +422,12 @@ class IndiServer(object):
             cmd += driver.binary
         except (AttributeError, TypeError):
             logging.error("Driver is missing binary field. Is it installed? Please reinstall the driver!")
+            return
+
+        unsafe = _fifo_unsafe_field(driver, driver_label)
+        if unsafe:
+            logging.error("Driver %r was not stopped: its %s has characters that indiserver cannot take",
+                          driver_label, unsafe)
             return
 
         # If MDPD is enabled, don't add the label as the driver will create multiple devices

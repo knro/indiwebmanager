@@ -281,3 +281,34 @@ def test_on_drivers_started_runs_after_last_driver(write_fifo, launches, fifo_pa
         server.wait_for_drivers_started(5)
     assert write_fifo.called
     timer.assert_called_once_with(3, callback)
+
+
+@pytest.mark.parametrize("field, value", [
+    ("label", 'CCD" -p "/tmp'),
+    ("label", "CCD\nstart xterm"),
+    ("binary", "indi_simulator_ccd\nstart xterm"),
+    ("binary", "$(touch /tmp/marker) x"),
+    ("binary", 'Telescope@localhost"\nstart xterm'),
+    ("skeleton", 'sk.xml" -p "/tmp'),
+])
+def test_start_and_stop_reject_fifo_unsafe_fields(write_fifo, indi_server, sample_driver, field, value):
+    """A driver whose fields could add or change indiserver FIFO commands is never sent."""
+    setattr(sample_driver, field, value)
+    indi_server.start_driver(sample_driver)
+    indi_server.stop_driver(sample_driver)
+    write_fifo.assert_not_called()
+    assert indi_server.get_running_drivers() == {}
+
+
+def test_stop_driver_rejects_unsafe_device_label(write_fifo, indi_server, sample_driver):
+    """The device label given to stop_driver is checked as well."""
+    indi_server.stop_driver(sample_driver, device_label="CCD\nstart xterm")
+    write_fifo.assert_not_called()
+
+
+def test_remote_driver_with_spaces_is_sent(write_fifo, indi_server, fifo_path):
+    """Remote device names may have spaces: they are sent without -n."""
+    driver = DeviceDriver("Telescope Simulator@host:7625", "Telescope Simulator@host:7625", "1.0",
+                          "Telescope Simulator@host:7625", "Remote")
+    indi_server.start_driver(driver)
+    assert written(write_fifo) == [(fifo_path, "start Telescope Simulator@host:7625")]

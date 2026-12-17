@@ -1,5 +1,12 @@
 """Layer 2: API tests. Uses TestClient with temp conf, no indiserver."""
 
+from unittest.mock import patch
+from urllib.parse import quote
+
+import pytest
+
+from indiweb.indi_server import IndiServer
+
 
 def test_get_profiles(client):
     """GET /api/profiles returns list of profiles."""
@@ -229,3 +236,26 @@ def test_drivers_restart_404(client):
     r = client.post("/api/drivers/restart/NonexistentDriver")
     assert r.status_code == 404
     assert "not found" in r.json()["detail"].lower()
+
+
+@pytest.mark.parametrize("label", [
+    "$(reboot)",                       # no '@': indiserver would run it as a local program
+    "xterm",
+    'Telescope@localhost" -p "x',      # a quote would end the argument
+    "Telescope@localhost\nstart xterm",  # a newline would start a second FIFO command
+])
+@pytest.mark.parametrize("verb", ["start_remote", "stop_remote"])
+def test_remote_driver_rejects_unsafe_spec(client, verb, label):
+    """start_remote and stop_remote only take [device]@host[:port] specs that are safe for the FIFO."""
+    with patch.object(IndiServer, "_write_fifo", return_value=True) as write_fifo:
+        r = client.post(f"/api/drivers/{verb}/{quote(label, safe='')}")
+    assert r.status_code == 400
+    write_fifo.assert_not_called()
+
+
+def test_start_remote_accepts_remote_spec(client):
+    """A plain remote driver spec is sent to indiserver as it is."""
+    with patch.object(IndiServer, "_write_fifo", return_value=True) as write_fifo:
+        r = client.post(f"/api/drivers/start_remote/{quote('Telescope Simulator@localhost:7625', safe='')}")
+    assert r.status_code == 200
+    assert write_fifo.call_args.args[1] == "start Telescope Simulator@localhost:7625"
